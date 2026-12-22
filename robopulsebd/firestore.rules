@@ -27,8 +27,10 @@ service cloud.firestore {
 
     // ── profiles ──────────────────────────────────────────────────────────────
     match /profiles/{uid} {
+      // Any signed-in user can list/query profiles (privacy filter applied client-side).
+      // Individual gets enforce visibility: owner always, others only if set to 'members'.
       allow get: if isOwner(uid) || (signedIn() && resource.data.privacy.profileVisibility == 'members');
-      allow list: if signedIn() && resource.data.privacy.profileVisibility == 'members';
+      allow list: if signedIn();
       allow create: if isOwner(uid) && request.resource.data.uid == uid;
       allow update: if isOwner(uid) && request.resource.data.uid == uid;
       allow delete: if false;

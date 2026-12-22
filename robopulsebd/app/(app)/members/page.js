@@ -26,14 +26,12 @@ export default function MembersPage() {
       q = query(
         collection(db, "profiles"),
         where("experience", "==", filterExp),
-        where("privacy.profileVisibility", "==", "members"),
         orderBy("createdAt", "desc"),
         limit(PAGE_SIZE),
       );
     } else {
       q = query(
         collection(db, "profiles"),
-        where("privacy.profileVisibility", "==", "members"),
         orderBy("createdAt", "desc"),
         limit(PAGE_SIZE),
       );
@@ -44,7 +42,8 @@ export default function MembersPage() {
   }, [filterExp]);
 
   const filtered = (members || []).filter((m) => {
-    if (m.uid === user?.uid) return false; // exclude self
+    if (m.uid === user?.uid) return false;
+    if (m.privacy?.profileVisibility === "private") return false; // respect privacy
     if (search) {
       const s = search.toLowerCase();
       if (!m.fullName?.toLowerCase().includes(s) &&

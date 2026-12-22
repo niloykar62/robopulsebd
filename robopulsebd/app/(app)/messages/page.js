@@ -7,7 +7,7 @@ import { useAuth } from "@/context/AuthContext";
 import { useToast } from "@/context/ToastContext";
 import { friendlyError } from "@/context/AuthContext";
 import { subscribeConversations, getOrCreateConversation } from "@/lib/messages";
-import { getDoc, doc, collection, query, where, getDocs } from "firebase/firestore";
+import { getDoc, doc, collection, query, where, getDocs, limit } from "firebase/firestore";
 import { db } from "@/lib/firebase";
 import Avatar from "@/components/Avatar";
 import Spinner from "@/components/Spinner";
@@ -24,25 +24,48 @@ function NewDMModal({ onClose, onCreated, currentUid }) {
 
   useEffect(() => {
     const t = setTimeout(async () => {
-      const q = search.trim().toLowerCase().replace(/^@/, "");
-      if (!q || q.length < 2) { setResults([]); return; }
+      const raw = search.trim().replace(/^@/, "");
+      if (!raw || raw.length < 2) { setResults([]); return; }
       setSearching(true);
       try {
-        // Search profiles by username prefix — Firestore doesn't support LIKE,
-        // so we use range query on username field (works for prefix search).
-        const snap = await getDocs(
-          query(
-            collection(db, "profiles"),
-            where("username", ">=", q),
-            where("username", "<=", q + "\uf8ff")
-          )
-        );
-        setResults(
-          snap.docs
-            .map((d) => ({ id: d.id, ...d.data() }))
-            .filter((p) => p.uid !== currentUid)
-            .slice(0, 8)
-        );
+        const lower = raw.toLowerCase();
+        const upper = raw.charAt(0).toUpperCase() + raw.slice(1);
+
+        // Run username prefix, fullName prefix, and exact username lookup in parallel
+        const [byUsername, byFullName, exactSnap] = await Promise.all([
+          getDocs(query(collection(db, "profiles"),
+            where("username", ">=", lower), where("username", "<=", lower + "\uf8ff"), limit(10)
+          )).catch(() => ({ docs: [] })),
+          getDocs(query(collection(db, "profiles"),
+            where("fullName", ">=", upper), where("fullName", "<=", upper + "\uf8ff"), limit(10)
+          )).catch(() => ({ docs: [] })),
+          getDoc(doc(db, "usernames", lower)).catch(() => null),
+        ]);
+
+        const seen = new Set();
+        const merged = [];
+        const addDoc = (d) => {
+          const uid = d.data().uid || d.id;
+          if (!uid || seen.has(uid) || uid === currentUid) return;
+          seen.add(uid);
+          merged.push({ id: uid, ...d.data() });
+        };
+        byUsername.docs.forEach(addDoc);
+        byFullName.docs.forEach(addDoc);
+
+        // Exact username match via registry
+        if (exactSnap?.exists?.()) {
+          const uid = exactSnap.data().uid;
+          if (uid && uid !== currentUid && !seen.has(uid)) {
+            const profileSnap = await getDoc(doc(db, "profiles", uid)).catch(() => null);
+            if (profileSnap?.exists()) {
+              seen.add(uid);
+              merged.unshift({ id: uid, ...profileSnap.data() });
+            }
+          }
+        }
+
+        setResults(merged.filter((p) => p.privacy?.profileVisibility !== "private").slice(0, 8));
       } catch { setResults([]); }
       finally { setSearching(false); }
     }, 300);
