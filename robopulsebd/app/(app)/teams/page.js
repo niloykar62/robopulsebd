@@ -1,271 +1,315 @@
 "use client";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import Link from "next/link";
-import { useRouter } from "next/navigation";
-import { Plus, X, Users, Lock, Globe, Loader2, Search } from "lucide-react";
+import {
+  Users, Globe2, CalendarPlus, ListPlus, Rocket, MessageSquarePlus,
+  ArrowRight, CalendarDays, KanbanSquare, Bell, Megaphone,
+  Lock, Globe, Plus, Hash, MessageSquare, Clock, MapPin,
+  CheckCircle2, XCircle, HelpCircle,
+} from "lucide-react";
 import { useAuth } from "@/context/AuthContext";
-import { useToast } from "@/context/ToastContext";
-import { friendlyError } from "@/context/AuthContext";
-import { createTeam, subscribeMyTeams } from "@/lib/team";
+import { profileCompleteness } from "@/lib/profile";
+import { subscribeMyTeams } from "@/lib/team";
+import { subscribeChannels } from "@/lib/community";
+import { subscribeConversations } from "@/lib/messages";
+import { subscribeUpcomingEvents } from "@/lib/events";
+import { subscribeNotifications } from "@/lib/notifications";
+import { subscribeMyTasks } from "@/lib/tasks";
+import { subscribeShowcaseFeed } from "@/lib/showcase";
 import Avatar from "@/components/Avatar";
-import Spinner from "@/components/Spinner";
+import { relativeTime } from "@/components/ChatMessage";
 
-// ── small helpers ──────────────────────────────────────────────────────────────
-function TeamCard({ team }) {
+// Small team logo / initial badge (defined here so this page doesn't import another page).
+function TeamAvatar({ team, size = 36 }) {
+  const logo = team?.logoURL || team?.logo || team?.photoURL;
+  const initial = (team?.name || "?").trim().charAt(0).toUpperCase();
+  const style = { width: size, height: size };
+  return logo ? (
+    <img src={logo} alt={team?.name || "Team"} style={style} className="shrink-0 rounded-xl object-cover" />
+  ) : (
+    <span style={{ ...style, fontSize: size * 0.4 }}
+      className="flex shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-accent2 to-accent font-display font-bold text-[rgb(5_9_20)]">
+      {initial}
+    </span>
+  );
+}
+
+const ACTIONS = [
+  { href: "/teams",      label: "Create team",      icon: Users },
+  { href: "/community",  label: "Explore community", icon: Globe2 },
+  { href: "/events",     label: "Create event",      icon: CalendarPlus },
+  { href: "/tasks",      label: "Create task",       icon: ListPlus },
+  { href: "/showcase",   label: "Share project",     icon: Rocket },
+  { href: "/members",    label: "Find members",      icon: MessageSquarePlus },
+];
+
+function Panel({ icon: Icon, title, href, children }) {
   return (
-    <Link
-      href={`/teams/${team.id}`}
-      className="card flex items-start gap-4 p-4 transition hover:border-accent"
-    >
-      <TeamAvatar team={team} size={48} />
-      <div className="min-w-0 flex-1">
-        <div className="flex items-center gap-2">
-          <span className="truncate font-display font-semibold">{team.name}</span>
-          {team.visibility === "private" ? (
-            <Lock className="h-3.5 w-3.5 shrink-0 text-muted" />
-          ) : (
-            <Globe className="h-3.5 w-3.5 shrink-0 text-muted" />
-          )}
-        </div>
-        {team.description && (
-          <p className="mt-0.5 truncate text-sm text-muted">{team.description}</p>
-        )}
-        <p className="mt-1 text-xs text-muted">
-          {team.memberCount ?? 1} member{team.memberCount !== 1 ? "s" : ""}
-        </p>
+    <section className="card flex flex-col p-5">
+      <div className="mb-4 flex items-center justify-between">
+        <h2 className="flex items-center gap-2 font-display text-lg font-semibold"><Icon className="h-[18px] w-[18px] text-accent" />{title}</h2>
+        {href && <Link href={href} className="text-xs text-muted hover:text-accent">View all</Link>}
       </div>
-    </Link>
+      {children}
+    </section>
   );
 }
+const Empty = ({ text, cta, href }) => (
+  <div className="flex flex-1 flex-col items-start justify-center gap-3 rounded-xl border border-dashed border-line p-4 text-sm text-muted">
+    <p>{text}</p>{cta && <Link href={href} className="inline-flex items-center gap-1 font-semibold text-accent hover:underline">{cta}<ArrowRight className="h-3.5 w-3.5" /></Link>}
+  </div>
+);
 
-export function TeamAvatar({ team, size = 40 }) {
-  if (team?.avatarURL) {
-    return (
-      <img
-        src={team.avatarURL}
-        alt={team.name}
-        style={{ width: size, height: size }}
-        className="rounded-xl object-cover"
-      />
-    );
-  }
-  const initials = (team?.name || "T")
-    .split(" ")
-    .slice(0, 2)
-    .map((w) => w[0])
-    .join("")
-    .toUpperCase();
-  return (
-    <div
-      style={{ width: size, height: size, fontSize: size * 0.36 }}
-      className="flex shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-accent2/60 to-accent/60 font-display font-bold text-ink"
-    >
-      {initials}
-    </div>
-  );
-}
-
-// ── create modal ───────────────────────────────────────────────────────────────
-function CreateModal({ onClose, onCreated }) {
+export default function Dashboard() {
   const { user, profile } = useAuth();
-  const toast = useToast();
-  const [name, setName] = useState("");
-  const [description, setDescription] = useState("");
-  const [isPublic, setIsPublic] = useState(false);
-  const [saving, setSaving] = useState(false);
-  const [error, setError] = useState("");
-  const nameRef = useRef(null);
-
-  useEffect(() => { nameRef.current?.focus(); }, []);
-
-  async function submit(e) {
-    e.preventDefault();
-    setError("");
-    if (!name.trim()) return setError("Give your team a name.");
-    if (name.trim().length < 3) return setError("Team name must be at least 3 characters.");
-    setSaving(true);
-    try {
-      const teamId = await createTeam(user, profile, { name, description, isPublic });
-      toast.success("Team created!");
-      onCreated(teamId);
-    } catch (err) {
-      setError(friendlyError(err));
-    } finally {
-      setSaving(false);
-    }
-  }
-
-  return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4" role="dialog" aria-modal="true" aria-labelledby="create-team-title">
-      <div className="absolute inset-0 bg-black/60" onClick={onClose} />
-      <div className="card relative w-full max-w-lg p-6">
-        <div className="mb-5 flex items-center justify-between">
-          <h2 id="create-team-title" className="font-display text-xl font-bold">Create a team</h2>
-          <button onClick={onClose} className="rounded-lg p-1.5 hover:bg-raised" aria-label="Close">
-            <X className="h-5 w-5" />
-          </button>
-        </div>
-
-        <form onSubmit={submit} className="space-y-5">
-          <div>
-            <label className="label" htmlFor="team-name">Team name</label>
-            <input
-              ref={nameRef}
-              id="team-name"
-              className="input"
-              value={name}
-              onChange={(e) => setName(e.target.value)}
-              maxLength={60}
-              placeholder="e.g. Circuit Breakers"
-            />
-            <p className="hint">{name.trim().length}/60</p>
-          </div>
-
-          <div>
-            <label className="label" htmlFor="team-desc">Description <span className="text-muted">(optional)</span></label>
-            <textarea
-              id="team-desc"
-              className="input resize-none"
-              rows={3}
-              value={description}
-              onChange={(e) => setDescription(e.target.value)}
-              maxLength={280}
-              placeholder="What is your team working on?"
-            />
-          </div>
-
-          <fieldset>
-            <legend className="label">Visibility</legend>
-            {[
-              ["private", Lock, "Private", "New members need your approval to join."],
-              ["public", Globe, "Public", "Anyone with the link can join without approval."],
-            ].map(([val, Icon, title, desc]) => (
-              <label
-                key={val}
-                className={`mt-2 flex cursor-pointer gap-3 rounded-xl border p-3 ${(isPublic ? "public" : "private") === val ? "border-accent bg-accent/10" : "border-line"}`}
-              >
-                <input
-                  type="radio"
-                  name="vis"
-                  className="mt-1 accent-[rgb(var(--accent))]"
-                  checked={(isPublic ? "public" : "private") === val}
-                  onChange={() => setIsPublic(val === "public")}
-                />
-                <span>
-                  <span className="flex items-center gap-1.5 text-sm font-medium">
-                    <Icon className="h-3.5 w-3.5" />{title}
-                  </span>
-                  <span className="text-xs text-muted">{desc}</span>
-                </span>
-              </label>
-            ))}
-          </fieldset>
-
-          {error && <p className="text-sm text-red-400" role="alert">{error}</p>}
-
-          <div className="flex justify-end gap-3 pt-1">
-            <button type="button" className="btn-ghost" onClick={onClose} disabled={saving}>Cancel</button>
-            <button className="btn-primary" disabled={saving}>
-              {saving ? <><Loader2 className="h-4 w-4 animate-spin" />Creating…</> : "Create team"}
-            </button>
-          </div>
-        </form>
-      </div>
-    </div>
-  );
-}
-
-// ── page ───────────────────────────────────────────────────────────────────────
-export default function TeamsPage() {
-  const { user, profile } = useAuth();
-  const router = useRouter();
-  const [teams, setTeams] = useState(null); // null = loading
-  const [showCreate, setShowCreate] = useState(false);
-  const [search, setSearch] = useState("");
+  const [myTeams, setMyTeams] = useState(null);
+  const [channels, setChannels] = useState(null);
+  const [convs, setConvs] = useState(null);
+  const [upcomingEvents, setUpcomingEvents] = useState(null);
+  const [notifs, setNotifs] = useState(null);
+  const [myTasks, setMyTasks] = useState(null);
+  const [recentShowcase, setRecentShowcase] = useState(null);
+  const hour = new Date().getHours();
+  const greet = hour < 12 ? "Good morning" : hour < 18 ? "Good afternoon" : "Good evening";
+  const { pct, missing } = profileCompleteness(profile);
+  const first = profile.fullName.split(" ")[0];
 
   useEffect(() => {
     if (!user) return;
-    const unsub = subscribeMyTeams(user.uid, (list) => setTeams(list));
-    return unsub;
+    const u1 = subscribeMyTeams(user.uid, setMyTeams);
+    const u2 = subscribeChannels((list) => setChannels(list.slice(0, 4)));
+    const u3 = subscribeConversations(user.uid, (list) => setConvs(list.slice(0, 4)));
+    const u4 = subscribeUpcomingEvents((list) => setUpcomingEvents(list.slice(0, 3)));
+    const u5 = subscribeNotifications(user.uid, (list) => setNotifs(list.slice(0, 5)));
+    const u6 = subscribeMyTasks(user.uid, (list) => setMyTasks(list.slice(0, 5)));
+    const u7 = subscribeShowcaseFeed((list) => setRecentShowcase(list.slice(0, 3)));
+    return () => { u1(); u2(); u3(); u4(); u5(); u6(); u7(); };
   }, [user?.uid]);
 
-  const handleCreated = useCallback((teamId) => {
-    setShowCreate(false);
-    if (router) router.push(`/teams/${teamId}`);
-  }, [router]);
-
-  const filtered = (teams || []).filter((t) =>
-    !search || t.name.toLowerCase().includes(search.toLowerCase())
-  );
-
-  const unverified = user && !user.emailVerified && user.providerData?.some((p) => p.providerId === "password");
-
   return (
-    <div className="mx-auto max-w-3xl space-y-6">
-      <div className="flex flex-wrap items-end justify-between gap-4">
+    <div className="space-y-8">
+      <header className="flex flex-wrap items-end justify-between gap-4">
         <div>
-          <h1 className="font-display text-3xl font-bold">My Teams</h1>
-          <p className="mt-1 text-muted">Private workspaces where approved members collaborate.</p>
+          <h1 className="font-display text-3xl font-bold md:text-4xl">{greet}, {first}</h1>
+          <p className="mt-1 text-muted">Here is what's happening across your robotics workspace.</p>
         </div>
-        <button
-          className="btn-primary"
-          onClick={() => setShowCreate(true)}
-          disabled={!!unverified}
-          title={unverified ? "Verify your email first" : undefined}
-        >
-          <Plus className="h-4 w-4" />New team
-        </button>
-      </div>
+      </header>
 
-      {unverified && (
-        <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-sm text-amber-300">
-          Verify your email address before creating or joining teams.
-        </div>
-      )}
+      <section aria-label="Quick actions" className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
+        {ACTIONS.map(({ href, label, icon: Icon }) => (
+          <Link key={label} href={href} className="card flex flex-col gap-3 p-4 text-sm font-medium transition hover:border-accent">
+            <Icon className="h-5 w-5 text-accent" />{label}
+          </Link>
+        ))}
+      </section>
 
-      {teams === null ? (
-        <div className="flex justify-center py-16"><Spinner /></div>
-      ) : teams.length === 0 ? (
-        <div className="card flex flex-col items-center gap-4 p-10 text-center">
-          <div className="flex h-16 w-16 items-center justify-center rounded-2xl bg-raised">
-            <Users className="h-8 w-8 text-muted" />
+      <div className="grid gap-5 lg:grid-cols-3">
+        <section className="card overflow-hidden lg:row-span-2">
+          <div className="h-24 bg-gradient-to-r from-accent2/40 to-accent/40" style={profile.coverURL ? { backgroundImage: `url(${profile.coverURL})`, backgroundSize: "cover", backgroundPosition: "center" } : undefined} />
+          <div className="-mt-9 px-5 pb-5">
+            <div className="rounded-full ring-4 ring-surface w-fit"><Avatar profile={profile} size={72} showStatus /></div>
+            <h2 className="mt-3 font-display text-xl font-semibold">{profile.fullName}</h2>
+            <p className="text-sm text-muted">@{profile.username}{profile.institution ? ` · ${profile.institution}` : ""}</p>
+            {profile.bio && <p className="mt-3 text-sm">{profile.bio}</p>}
+            <div className="mt-3 flex flex-wrap gap-1.5">
+              <span className="rounded-full bg-accent/15 px-2.5 py-1 text-xs text-accent">{profile.experience}</span>
+              {[...(profile.interests || []), ...(profile.skills || [])].slice(0, 5).map((t) => <span key={t} className="rounded-full bg-raised px-2.5 py-1 text-xs">{t}</span>)}
+            </div>
+            <div className="mt-5">
+              <div className="mb-1.5 flex justify-between text-xs text-muted"><span>Profile complete</span><span>{pct}%</span></div>
+              <div className="h-2 overflow-hidden rounded-full bg-raised"><div className="h-full rounded-full bg-gradient-to-r from-accent to-accent2" style={{ width: `${pct}%` }} /></div>
+              {missing.length > 0 && <p className="hint">Still to add: {missing.slice(0, 3).join(", ")}{missing.length > 3 ? "…" : ""}</p>}
+            </div>
+            <Link href="/settings" className="btn-ghost mt-5 w-full">Edit profile</Link>
           </div>
-          <div>
-            <p className="font-display text-lg font-semibold">No teams yet</p>
-            <p className="mt-1 text-sm text-muted">
-              Create your first team, or ask a team owner to send you an invite link.
-            </p>
-          </div>
-          {!unverified && (
-            <button className="btn-primary" onClick={() => setShowCreate(true)}>
-              <Plus className="h-4 w-4" />Create a team
-            </button>
+        </section>
+
+        <Panel icon={Users} title="My teams" href="/teams">
+          {myTeams === null ? (
+            <div className="flex flex-1 items-center justify-center py-4 text-sm text-muted">Loading…</div>
+          ) : myTeams.length === 0 ? (
+            <Empty text="You haven't joined a team yet. Teams are private, and every new member is approved by the team owner." cta="Find or create a team" href="/teams" />
+          ) : (
+            <div className="space-y-2">
+              {myTeams.slice(0, 3).map((t) => (
+                <Link key={t.id} href={`/teams/${t.id}`} className="flex items-center gap-3 rounded-xl p-2 hover:bg-raised">
+                  <TeamAvatar team={t} size={36} />
+                  <div className="min-w-0 flex-1">
+                    <p className="truncate text-sm font-semibold">{t.name}</p>
+                    <p className="flex items-center gap-1 text-xs text-muted">
+                      {t.visibility === "private" ? <Lock className="h-3 w-3" /> : <Globe className="h-3 w-3" />}
+                      {t.memberCount ?? 1} member{t.memberCount !== 1 ? "s" : ""}
+                    </p>
+                  </div>
+                </Link>
+              ))}
+              {myTeams.length === 0 ? null : (
+                <Link href="/teams" className="mt-1 flex items-center gap-1 text-xs text-muted hover:text-accent">
+                  <Plus className="h-3.5 w-3.5" />New team
+                </Link>
+              )}
+            </div>
           )}
-        </div>
-      ) : (
-        <>
-          <div className="relative">
-            <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted" />
-            <input
-              className="input pl-9"
-              placeholder="Search your teams…"
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-            />
-          </div>
-          <div className="space-y-3">
-            {filtered.length === 0 ? (
-              <p className="py-8 text-center text-sm text-muted">No teams match "{search}".</p>
-            ) : (
-              filtered.map((t) => <TeamCard key={t.id} team={t} />)
-            )}
-          </div>
-        </>
-      )}
+        </Panel>
+        <Panel icon={KanbanSquare} title="My tasks" href="/tasks">
+          {myTasks === null ? (
+            <div className="flex flex-1 items-center justify-center py-4 text-sm text-muted">Loading…</div>
+          ) : myTasks.length === 0 ? (
+            <Empty text="No open tasks assigned to you." cta="Create a task" href="/tasks" />
+          ) : (
+            <div className="space-y-2">
+              {myTasks.map((t) => {
+                const due = t.dueAt ? (t.dueAt.toDate ? t.dueAt.toDate() : new Date(t.dueAt)) : null;
+                const overdue = due && due < new Date() && t.status !== "done";
+                return (
+                  <Link key={t.id} href={`/tasks/${t.id}`} className="flex items-center gap-2 rounded-xl p-2 hover:bg-raised">
+                    <div className="min-w-0 flex-1">
+                      <p className="truncate text-sm font-medium">{t.title}</p>
+                      {due && (
+                        <p className={`text-xs ${overdue ? "text-red-400" : "text-muted"}`}>
+                          Due {due.toLocaleDateString(undefined, { month: "short", day: "numeric" })}
+                          {overdue && " · Overdue"}
+                        </p>
+                      )}
+                    </div>
+                    <span className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-medium ${
+                      t.status === "in_progress" ? "bg-accent2/15 text-accent2" :
+                      t.status === "review" ? "bg-amber-500/15 text-amber-400" :
+                      "bg-raised text-muted"
+                    }`}>
+                      {t.status === "in_progress" ? "In Progress" : t.status === "review" ? "Review" : "To Do"}
+                    </span>
+                  </Link>
+                );
+              })}
+            </div>
+          )}
+        </Panel>
+        <Panel icon={CalendarDays} title="Upcoming events" href="/events">
+          {upcomingEvents === null ? (
+            <div className="flex flex-1 items-center justify-center py-4 text-sm text-muted">Loading…</div>
+          ) : upcomingEvents.length === 0 ? (
+            <Empty text="No upcoming events." cta="Create an event" href="/events" />
+          ) : (
+            <div className="space-y-3">
+              {upcomingEvents.map((ev) => {
+                const start = ev.startAt?.toDate ? ev.startAt.toDate() : new Date(ev.startAt);
+                return (
+                  <Link key={ev.id} href={`/events/${ev.id}`} className="flex items-center gap-3 rounded-xl p-2 hover:bg-raised">
+                    <div className="flex w-10 shrink-0 flex-col items-center rounded-lg bg-accent/10 py-1 text-center">
+                      <span className="text-[9px] font-bold uppercase text-accent">{start.toLocaleString("default", { month: "short" })}</span>
+                      <span className="font-display text-lg font-bold leading-none">{start.getDate()}</span>
+                    </div>
+                    <div className="min-w-0 flex-1">
+                      <p className="truncate text-sm font-semibold">{ev.title}</p>
+                      <p className="flex items-center gap-1 text-xs text-muted">
+                        <Clock className="h-3 w-3" />
+                        {start.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" })}
+                        {ev.location && <><MapPin className="h-3 w-3 ml-1" />{ev.location}</>}
+                      </p>
+                    </div>
+                  </Link>
+                );
+              })}
+            </div>
+          )}
+        </Panel>
 
-      {showCreate && (
-        <CreateModal onClose={() => setShowCreate(false)} onCreated={handleCreated} />
-      )}
+        <Panel icon={Bell} title="Notifications" href="/notifications">
+          {notifs === null ? (
+            <div className="flex flex-1 items-center justify-center py-4 text-sm text-muted">Loading…</div>
+          ) : notifs.length === 0 ? (
+            <Empty text="You're all caught up." />
+          ) : (
+            <div className="space-y-2">
+              {notifs.map((n) => (
+                <Link
+                  key={n.id}
+                  href={n.link || "/notifications"}
+                  className={`flex items-start gap-2 rounded-xl p-2 hover:bg-raised ${!n.read ? "font-semibold" : ""}`}
+                >
+                  {!n.read && <span className="mt-1.5 h-2 w-2 shrink-0 rounded-full bg-accent" />}
+                  <div className="min-w-0 flex-1">
+                    <p className="truncate text-sm">{n.title}</p>
+                    <p className="text-xs text-muted">{relativeTime(n.createdAt)}</p>
+                  </div>
+                </Link>
+              ))}
+            </div>
+          )}
+        </Panel>
+        <Panel icon={Megaphone} title="Community announcements">
+          {channels === null ? (
+            <div className="flex flex-1 items-center justify-center py-4 text-sm text-muted">Loading…</div>
+          ) : channels.length === 0 ? (
+            <Empty text="No channels yet." cta="Create a channel" href="/community" />
+          ) : (
+            <div className="space-y-2">
+              {channels.map((ch) => (
+                <Link key={ch.id} href={`/community/${ch.id}`} className="flex items-center gap-2 rounded-xl p-2 hover:bg-raised">
+                  <Hash className="h-4 w-4 shrink-0 text-accent" />
+                  <span className="flex-1 truncate text-sm font-medium">#{ch.name}</span>
+                  <span className="text-xs text-muted">{ch.postCount ?? 0} posts</span>
+                </Link>
+              ))}
+            </div>
+          )}
+        </Panel>
+        <Panel icon={MessageSquare} title="Messages" href="/messages">
+          {convs === null ? (
+            <div className="flex flex-1 items-center justify-center py-4 text-sm text-muted">Loading…</div>
+          ) : convs.length === 0 ? (
+            <Empty text="No direct messages yet." cta="Start a conversation" href="/messages" />
+          ) : (
+            <div className="space-y-2">
+              {convs.map((conv) => {
+                const otherUid = conv.participantIds?.find((id) => id !== user.uid);
+                const other = conv.participants?.[otherUid] || {};
+                const unread = conv.unread?.[user.uid] || 0;
+                return (
+                  <Link key={conv.id} href={`/messages/${conv.id}`} className="flex items-center gap-3 rounded-xl p-2 hover:bg-raised">
+                    <Avatar profile={other} size={36} />
+                    <div className="min-w-0 flex-1">
+                      <p className={`truncate text-sm ${unread > 0 ? "font-bold" : "font-medium"}`}>{other.displayName}</p>
+                      <p className="truncate text-xs text-muted">{conv.lastMessage || "No messages yet"}</p>
+                    </div>
+                    {unread > 0 && (
+                      <span className="flex h-5 min-w-5 items-center justify-center rounded-full bg-accent px-1.5 text-[10px] font-bold text-[rgb(5_9_20)]">
+                        {unread > 99 ? "99+" : unread}
+                      </span>
+                    )}
+                  </Link>
+                );
+              })}
+            </div>
+          )}
+        </Panel>
+        <Panel icon={Rocket} title="Recent project updates" href="/showcase">
+          {recentShowcase === null ? (
+            <div className="flex flex-1 items-center justify-center py-4 text-sm text-muted">Loading…</div>
+          ) : recentShowcase.length === 0 ? (
+            <Empty text="Share your first robot to start the feed." cta="Open showcase" href="/showcase" />
+          ) : (
+            <div className="space-y-3">
+              {recentShowcase.map((p) => (
+                <Link key={p.id} href={`/showcase/${p.id}`} className="flex items-start gap-3 rounded-xl p-2 hover:bg-raised">
+                  {p.imageURLs?.[0] ? (
+                    <img src={p.imageURLs[0]} alt={p.title} className="h-10 w-10 shrink-0 rounded-lg object-cover" />
+                  ) : (
+                    <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-raised">
+                      <Rocket className="h-5 w-5 text-muted" />
+                    </div>
+                  )}
+                  <div className="min-w-0 flex-1">
+                    <p className="truncate text-sm font-medium">{p.title}</p>
+                    <p className="text-xs text-muted">by {p.authorUsername} · {p.likeCount ?? 0} ♥</p>
+                  </div>
+                </Link>
+              ))}
+            </div>
+          )}
+        </Panel>
+      </div>
     </div>
   );
 }
