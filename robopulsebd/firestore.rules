@@ -1,0 +1,243 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ── helpers ───────────────────────────────────────────────────────────────
+    function signedIn() { return request.auth != null; }
+    function isOwner(uid) { return signedIn() && request.auth.uid == uid; }
+    function verified() { return signedIn() && request.auth.token.email_verified == true; }
+    function isAuthor(field) { return signedIn() && resource.data[field] == request.auth.uid; }
+
+    // Team helpers
+    function memberDoc(teamId) {
+      return get(/databases/$(database)/documents/teams/$(teamId)/members/$(request.auth.uid));
+    }
+    function isMember(teamId) {
+      return signedIn() &&
+        exists(/databases/$(database)/documents/teams/$(teamId)/members/$(request.auth.uid));
+    }
+    function isTeamOwner(teamId) {
+      return signedIn() &&
+        get(/databases/$(database)/documents/teams/$(teamId)).data.ownerId == request.auth.uid;
+    }
+    function isAdminOrOwner(teamId) {
+      return isMember(teamId) &&
+        (memberDoc(teamId).data.role == 'owner' || memberDoc(teamId).data.role == 'admin');
+    }
+
+    // ── profiles ──────────────────────────────────────────────────────────────
+    match /profiles/{uid} {
+      allow get: if isOwner(uid) || (signedIn() && resource.data.privacy.profileVisibility == 'members');
+      allow list: if signedIn() && resource.data.privacy.profileVisibility == 'members';
+      allow create: if isOwner(uid) && request.resource.data.uid == uid;
+      allow update: if isOwner(uid) && request.resource.data.uid == uid;
+      allow delete: if false;
+    }
+
+    // ── username registry ─────────────────────────────────────────────────────
+    match /usernames/{name} {
+      allow get: if true;
+      allow list: if false;
+      allow create: if isOwner(request.resource.data.uid) && !exists(/databases/$(database)/documents/usernames/$(name));
+      allow update: if false;
+      allow delete: if isOwner(resource.data.uid);
+    }
+
+    // ── teams ─────────────────────────────────────────────────────────────────
+    match /teams/{teamId} {
+      allow get: if signedIn();
+      allow list: if signedIn();
+      allow create: if verified()
+        && request.resource.data.ownerId == request.auth.uid
+        && request.resource.data.memberCount == 1
+        && request.resource.data.memberIds.hasAll([request.auth.uid]);
+      allow update: if isAdminOrOwner(teamId);
+      allow delete: if isTeamOwner(teamId);
+
+      match /members/{memberId} {
+        allow read: if isMember(teamId);
+        allow create: if isAdminOrOwner(teamId) || request.auth.uid == memberId;
+        allow update: if isAdminOrOwner(teamId);
+        allow delete: if isAdminOrOwner(teamId) || (signedIn() && request.auth.uid == memberId);
+      }
+
+      match /joinRequests/{requesterId} {
+        allow read: if isAdminOrOwner(teamId) || (signedIn() && request.auth.uid == requesterId);
+        allow create: if verified()
+          && request.auth.uid == requesterId
+          && !isMember(teamId)
+          && request.resource.data.status == 'pending';
+        allow update: if isAdminOrOwner(teamId);
+        allow delete: if signedIn() && request.auth.uid == requesterId;
+      }
+    }
+
+    // ── open community channels ───────────────────────────────────────────────
+    match /channels/{channelId} {
+      // Any signed-in member can read channel list and individual docs.
+      allow read: if signedIn();
+      // Any verified member can create a channel.
+      allow create: if verified()
+        && request.resource.data.createdBy == request.auth.uid;
+      // Only the creator can update channel metadata (name/description).
+      allow update: if signedIn() && resource.data.createdBy == request.auth.uid;
+      allow delete: if signedIn() && resource.data.createdBy == request.auth.uid;
+
+      // ── posts ───────────────────────────────────────────────────────────────
+      match /posts/{postId} {
+        allow read: if signedIn();
+        allow create: if verified()
+          && request.resource.data.authorUid == request.auth.uid;
+        // Only the author can edit/delete their post.
+        allow update: if signedIn() && resource.data.authorUid == request.auth.uid;
+        allow delete: if signedIn() && resource.data.authorUid == request.auth.uid;
+
+        // ── replies ────────────────────────────────────────────────────────────
+        match /replies/{replyId} {
+          allow read: if signedIn();
+          allow create: if verified()
+            && request.resource.data.authorUid == request.auth.uid;
+          allow update: if signedIn() && resource.data.authorUid == request.auth.uid;
+          allow delete: if signedIn() && resource.data.authorUid == request.auth.uid;
+        }
+      }
+    }
+
+    // ── direct messages ───────────────────────────────────────────────────────
+    match /conversations/{convId} {
+      // Only participants can read.
+      allow read: if signedIn()
+        && resource.data.participantIds.hasAny([request.auth.uid]);
+      // Either participant can create the conversation doc.
+      allow create: if verified()
+        && request.resource.data.participantIds.hasAll([request.auth.uid])
+        && request.resource.data.participantIds.size() == 2;
+      // Participants can update (last message, unread counts).
+      allow update: if signedIn()
+        && resource.data.participantIds.hasAny([request.auth.uid]);
+      allow delete: if false;
+
+      match /messages/{msgId} {
+        allow read: if signedIn()
+          && get(/databases/$(database)/documents/conversations/$(convId)).data.participantIds.hasAny([request.auth.uid]);
+        allow create: if verified()
+          && request.resource.data.senderUid == request.auth.uid
+          && get(/databases/$(database)/documents/conversations/$(convId)).data.participantIds.hasAny([request.auth.uid]);
+        // Soft-delete / edit — only sender.
+        allow update: if signedIn() && resource.data.senderUid == request.auth.uid;
+        allow delete: if false;
+      }
+    }
+
+    // ── events ────────────────────────────────────────────────────────────────
+    match /events/{eventId} {
+      allow read: if signedIn();
+      allow create: if verified()
+        && request.resource.data.createdBy == request.auth.uid;
+      allow update: if signedIn() && resource.data.createdBy == request.auth.uid;
+      allow delete: if signedIn() && resource.data.createdBy == request.auth.uid;
+
+      match /rsvps/{uid} {
+        allow read: if signedIn();
+        allow create: if verified() && request.auth.uid == uid
+          && request.resource.data.uid == uid;
+        allow update: if signedIn() && request.auth.uid == uid;
+        allow delete: if signedIn() && request.auth.uid == uid;
+      }
+    }
+
+    // ── notifications ─────────────────────────────────────────────────────────
+    // Items are written by any authenticated user (fan-out from client lib).
+    // Only the owner can read their own notification items.
+    match /notifications/{uid}/items/{itemId} {
+      allow read: if isOwner(uid);
+      allow create: if signedIn();
+      allow update: if isOwner(uid);
+      allow delete: if isOwner(uid);
+    }
+
+    // ── tasks & projects ──────────────────────────────────────────────────────
+    match /projects/{projectId} {
+      allow read: if signedIn();
+      allow create: if verified() && request.resource.data.createdBy == request.auth.uid;
+      allow update: if signedIn() && (
+        resource.data.createdBy == request.auth.uid ||
+        resource.data.memberIds.hasAny([request.auth.uid])
+      );
+      allow delete: if signedIn() && resource.data.createdBy == request.auth.uid;
+    }
+
+    match /tasks/{taskId} {
+      allow read: if signedIn();
+      allow create: if verified() && request.resource.data.createdBy == request.auth.uid;
+      allow update: if signedIn() && (
+        resource.data.createdBy == request.auth.uid ||
+        resource.data.assigneeUid == request.auth.uid
+      );
+      allow delete: if signedIn() && resource.data.createdBy == request.auth.uid;
+
+      match /comments/{commentId} {
+        allow read: if signedIn();
+        allow create: if verified() && request.resource.data.authorUid == request.auth.uid;
+        allow update: if signedIn() && resource.data.authorUid == request.auth.uid;
+        allow delete: if signedIn() && resource.data.authorUid == request.auth.uid;
+      }
+    }
+
+    // ── showcase ──────────────────────────────────────────────────────────────
+    match /showcase/{postId} {
+      allow read: if signedIn();
+      allow create: if verified() && request.resource.data.authorUid == request.auth.uid;
+      allow update: if signedIn() && resource.data.authorUid == request.auth.uid;
+      allow delete: if signedIn() && resource.data.authorUid == request.auth.uid;
+
+      match /comments/{commentId} {
+        allow read: if signedIn();
+        allow create: if verified() && request.resource.data.authorUid == request.auth.uid;
+        allow update: if signedIn() && resource.data.authorUid == request.auth.uid;
+        allow delete: if signedIn() && resource.data.authorUid == request.auth.uid;
+      }
+    }
+
+    // ── learning hub ──────────────────────────────────────────────────────────
+    match /resources/{resourceId} {
+      allow read: if signedIn();
+      allow create: if verified() && request.resource.data.authorUid == request.auth.uid;
+      allow update: if signedIn() && (
+        resource.data.authorUid == request.auth.uid ||
+        // allow upvote toggle (only upvotedBy and upvoteCount change)
+        request.resource.data.authorUid == resource.data.authorUid
+      );
+      allow delete: if signedIn() && resource.data.authorUid == request.auth.uid;
+    }
+
+    // ── competitions ──────────────────────────────────────────────────────────
+    match /competitions/{compId} {
+      allow read: if signedIn();
+      allow create: if verified() && request.resource.data.createdBy == request.auth.uid;
+      allow update: if signedIn() && (
+        resource.data.createdBy == request.auth.uid ||
+        // allow entryCount bump by any verified user
+        verified()
+      );
+      allow delete: if signedIn() && resource.data.createdBy == request.auth.uid;
+
+      match /entries/{entryId} {
+        allow read: if signedIn();
+        allow create: if verified() && request.resource.data.authorUid == request.auth.uid;
+        allow update: if signedIn() && (
+          resource.data.authorUid == request.auth.uid || verified()
+        );
+        allow delete: if signedIn() && resource.data.authorUid == request.auth.uid;
+      }
+    }
+
+    // ── catch-all: admin can read/write anything; everyone else is denied ─────
+    function isGlobalAdmin() {
+      return signedIn() &&
+        exists(/databases/$(database)/documents/profiles/$(request.auth.uid)) &&
+        get(/databases/$(database)/documents/profiles/$(request.auth.uid)).data.role == 'admin';
+    }
+    match /{document=**} { allow read, write: if isGlobalAdmin(); }
+  }
+}

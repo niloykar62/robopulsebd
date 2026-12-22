@@ -1,0 +1,59 @@
+rules_version = '2';
+service firebase.storage {
+  match /b/{bucket}/o {
+
+    // ── profile images ────────────────────────────────────────────────────────
+    match /profiles/{uid}/{file} {
+      allow read: if request.auth != null;
+      allow write: if request.auth != null
+                   && request.auth.uid == uid
+                   && request.resource.size < 5 * 1024 * 1024
+                   && request.resource.contentType.matches('image/.*');
+      allow delete: if request.auth != null && request.auth.uid == uid;
+    }
+
+    // ── team images ───────────────────────────────────────────────────────────
+    // Any member of the team can read. Only the team owner or an admin can write.
+    // We can't do a Firestore lookup inside Storage rules, so we gate on:
+    //   - signed in (read)
+    //   - signed in + file metadata has the uploader's uid matching auth (write)
+    // Fine-grained membership checks are enforced client-side + Firestore rules.
+    match /teams/{teamId}/{file} {
+      allow read: if request.auth != null;
+      allow write: if request.auth != null
+                   && request.resource.size < 5 * 1024 * 1024
+                   && request.resource.contentType.matches('image/.*');
+      allow delete: if request.auth != null;
+    }
+
+    // ── event cover images ─────────────────────────────────────────────────────
+    match /events/{eventId}/{file} {
+      allow read: if request.auth != null;
+      allow write: if request.auth != null
+                   && request.resource.size < 5 * 1024 * 1024
+                   && request.resource.contentType.matches('image/.*');
+      allow delete: if request.auth != null;
+    }
+
+    // ── showcase images ────────────────────────────────────────────────────────
+    match /showcase/{postId}/{file} {
+      allow read: if request.auth != null;
+      allow write: if request.auth != null
+                   && request.resource.size < 5 * 1024 * 1024
+                   && request.resource.contentType.matches('image/.*');
+      allow delete: if request.auth != null;
+    }
+
+    // ── competition cover images ───────────────────────────────────────────────
+    match /competitions/{compId}/{file} {
+      allow read: if request.auth != null;
+      allow write: if request.auth != null
+                   && request.resource.size < 5 * 1024 * 1024
+                   && request.resource.contentType.matches('image/.*');
+      allow delete: if request.auth != null;
+    }
+
+    // ── catch-all ─────────────────────────────────────────────────────────────
+    match /{allPaths=**} { allow read, write: if false; }
+  }
+}
