@@ -7,7 +7,7 @@ import { useAuth } from "@/context/AuthContext";
 import { useToast } from "@/context/ToastContext";
 import { friendlyError } from "@/context/AuthContext";
 import { getTeamByInviteCode, isMember, joinViaInvite } from "@/lib/team";
-import { TeamAvatar } from "../../teams/page";
+import TeamAvatar from "@/components/TeamAvatar";
 import Spinner from "@/components/Spinner";
 
 export default function InvitePage() {

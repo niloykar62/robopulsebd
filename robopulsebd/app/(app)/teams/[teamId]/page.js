@@ -15,7 +15,7 @@ import {
   approveRequest, rejectRequest, changeRole, removeMember, leaveTeam,
   requestToJoin, hasPendingRequest,
 } from "@/lib/team";
-import { TeamAvatar } from "../page";
+import TeamAvatar from "@/components/TeamAvatar";
 import Avatar from "@/components/Avatar";
 import Spinner from "@/components/Spinner";
 

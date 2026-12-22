@@ -12,7 +12,7 @@ import {
   subscribeTeam, updateTeamInfo, uploadTeamImage,
   regenerateInviteCode, toggleInviteCode, deleteTeam,
 } from "@/lib/team";
-import { TeamAvatar } from "../../page";
+import TeamAvatar from "@/components/TeamAvatar";
 import Spinner from "@/components/Spinner";
 
 const TABS = ["General", "Invite", "Danger"];
