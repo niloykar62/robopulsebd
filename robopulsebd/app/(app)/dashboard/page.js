@@ -16,9 +16,23 @@ import { subscribeUpcomingEvents } from "@/lib/events";
 import { subscribeNotifications } from "@/lib/notifications";
 import { subscribeMyTasks } from "@/lib/tasks";
 import { subscribeShowcaseFeed } from "@/lib/showcase";
-import { TeamAvatar } from "./teams/page";
 import Avatar from "@/components/Avatar";
 import { relativeTime } from "@/components/ChatMessage";
+
+// Small team logo / initial badge (defined here so this page doesn't import another page).
+function TeamAvatar({ team, size = 36 }) {
+  const logo = team?.logoURL || team?.logo || team?.photoURL;
+  const initial = (team?.name || "?").trim().charAt(0).toUpperCase();
+  const style = { width: size, height: size };
+  return logo ? (
+    <img src={logo} alt={team?.name || "Team"} style={style} className="shrink-0 rounded-xl object-cover" />
+  ) : (
+    <span style={{ ...style, fontSize: size * 0.4 }}
+      className="flex shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-accent2 to-accent font-display font-bold text-[rgb(5_9_20)]">
+      {initial}
+    </span>
+  );
+}
 
 const ACTIONS = [
   { href: "/teams",      label: "Create team",      icon: Users },
